@@ -56,8 +56,9 @@ function saldoConta(d) {
   if (!base) return null;
   var pix = pixRastreador(d).filter(function (x) { return x.ts > base.ts; });
   var rec = []; (d.receber || []).forEach(function (it) { (it.recebimentos || []).forEach(function (r) { if (r.ts > base.ts) rec.push(r); }); });
-  var tp = r2(pix.reduce(function (a, x) { return a + x.valor; }, 0)), tr = r2(rec.reduce(function (a, x) { return a + (+x.valor || 0); }, 0));
-  return { base: base, saldo: r2(+base.valor - tp + tr), pix: tp, nPix: pix.length, rec: tr, nRec: rec.length };
+  var pg = (d.gastos || []).filter(function (g) { return g.pago && g.pagoTs > base.ts; });
+  var tp = r2(pix.reduce(function (a, x) { return a + x.valor; }, 0)), tr = r2(rec.reduce(function (a, x) { return a + (+x.valor || 0); }, 0)), tg = r2(pg.reduce(function (a, g) { return a + (+g.valor || 0); }, 0));
+  return { base: base, saldo: r2(+base.valor - tp - tg + tr), pix: tp, nPix: pix.length, pagos: tg, nPagos: pg.length, saidas: r2(tp + tg), nSaidas: pix.length + pg.length, rec: tr, nRec: rec.length };
 }
 function dataDeTs(ts) { var d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
 function horaDeTs(ts) { var d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
@@ -316,7 +317,7 @@ function parcelasVirtuais(d) {
     var g = ult[k], p = +g.parcelas, a = +g.parcelaAtual || 1;
     for (var i = 1; i <= p - a; i++) {
       var m = addMes(g.mes, i); if (tem[k + '@' + m] || pul[k + '@' + m] || (cor[k] && m >= cor[k] && g.mes < cor[k])) continue;
-      (porMes[m] = porMes[m] || []).push(Object.assign({}, g, { id: 'v_' + g.id + '_' + i, mes: m, parcelaAtual: a + i, virtual: true, previsto: true, vencimento: g.vencimento ? addMesData2(g.vencimento, i) : '', obs: '' }));
+      (porMes[m] = porMes[m] || []).push(Object.assign({}, g, { id: 'v_' + g.id + '_' + i, mes: m, parcelaAtual: a + i, virtual: true, previsto: true, pago: false, pagoEm: '', pagoTs: 0, vencimento: g.vencimento ? addMesData2(g.vencimento, i) : '', obs: '' }));
     }
   });
   return porMes;
@@ -331,7 +332,7 @@ function recorrentesVirtuais(d, mes) {
   Object.keys(ult).forEach(function (k) {
     var g = ult[k], pul = d.pulos || {}, cor = d.cortes || {}; if (!g.recorrente || g.mes >= mes || tem[k + '@' + mes] || pul[k + '@' + mes] || (cor[k] && mes >= cor[k] && g.mes < cor[k])) return;
     var n = diffMeses(g.mes, mes);
-    out.push(Object.assign({}, g, { id: 'r_' + g.id + '_' + mes, mes: mes, virtual: true, previsto: true, data: '', vencimento: g.vencimento ? addMesData2(g.vencimento, n) : '', obs: '' }));
+    out.push(Object.assign({}, g, { id: 'r_' + g.id + '_' + mes, mes: mes, virtual: true, previsto: true, pago: false, pagoEm: '', pagoTs: 0, data: '', vencimento: g.vencimento ? addMesData2(g.vencimento, n) : '', obs: '' }));
   });
   return out;
 }
@@ -764,8 +765,8 @@ class Component extends DCLogic {
     var g = { descricao: String(f.descricao).trim(), data: f.data, categoria: f.categoria, valor: r2(valor), coluna: f.coluna, forma: f.forma, cartao: String(f.cartao).trim(), parcelas: parcelas, parcelaAtual: atual, vencimento: f.vencimento, obs: String(f.obs).trim(), recorrente: !!f.recorrente, pago: !!f.pago, pagoEm: f.pago ? (f.pagoEm || hoje()) : '' };
     var mes = this.state.mes;
     this.upd(function (d) {
-      if (f.editId) { var i = d.gastos.findIndex(function (x) { return x.id === f.editId; }); if (i >= 0) d.gastos[i] = Object.assign({}, d.gastos[i], g); }
-      else d.gastos.push(Object.assign({ id: uid(), mes: mes }, g));
+      if (f.editId) { var i = d.gastos.findIndex(function (x) { return x.id === f.editId; }); if (i >= 0) { var ant = d.gastos[i]; g.pagoTs = g.pago ? (ant.pago && ant.pagoTs ? ant.pagoTs : Date.now()) : 0; d.gastos[i] = Object.assign({}, ant, g); } }
+      else { g.pagoTs = g.pago ? Date.now() : 0; d.gastos.push(Object.assign({ id: uid(), mes: mes }, g)); }
     });
     this.setState({ fg: fgVazio(), showFg: false, erro: '' });
   }
@@ -796,7 +797,7 @@ class Component extends DCLogic {
     var mes = this.state.mes, p = projecao(this.state.d, mes), novos = p.itens.filter(function (i) { return i.origem !== 'Já lançado'; });
     this.upd(function (d) {
       novos.forEach(function (i) {
-        d.gastos.push({ id: uid(), mes: p.next, data: (+i.parcelas || 1) > 1 ? (i.data || '') : '', descricao: i.descricao, categoria: i.categoria, valor: i.valor, coluna: i.coluna, forma: i.forma || '', cartao: i.cartao || '', parcelas: i.parcelas, parcelaAtual: i.parcelaAtual, vencimento: addMesData(i.vencimento), obs: i.obs || '', recorrente: !!i.recorrente, grupo: i.grupo || '' });
+        d.gastos.push({ id: uid(), mes: p.next, data: (+i.parcelas || 1) > 1 ? (i.data || '') : '', descricao: i.descricao, categoria: i.categoria, valor: i.valor, coluna: i.coluna, forma: i.forma || '', cartao: i.cartao || '', parcelas: i.parcelas, parcelaAtual: i.parcelaAtual, vencimento: addMesData(i.vencimento), obs: i.obs || '', recorrente: !!i.recorrente, grupo: i.grupo || '', pago: false, pagoEm: '', pagoTs: 0 });
       });
     });
     this.setState({ mes: p.next });
@@ -836,8 +837,8 @@ class Component extends DCLogic {
     var hj = hoje();
     this.upd(function (d) {
       lista.forEach(function (g) {
-        if (g.virtual) { if (!v) return; var n = Object.assign({}, g); delete n.virtual; delete n.previsto; n.id = uid(); n.pago = true; n.pagoEm = hj; d.gastos.push(n); }
-        else { var r = d.gastos.find(function (x) { return x.id === g.id; }); if (r) { r.pago = v; r.pagoEm = v ? hj : ''; } }
+        if (g.virtual) { if (!v) return; var n = Object.assign({}, g); delete n.virtual; delete n.previsto; n.id = uid(); n.pago = true; n.pagoEm = hj; n.pagoTs = Date.now(); d.gastos.push(n); }
+        else { var r = d.gastos.find(function (x) { return x.id === g.id; }); if (r && !!r.pago !== !!v) { r.pago = v; r.pagoEm = v ? hj : ''; r.pagoTs = v ? Date.now() : 0; } }
       });
     });
   }
@@ -1350,21 +1351,22 @@ class Component extends DCLogic {
     var ev = [];
     ((d.conta || {}).atualizacoes || []).forEach(function (a) { ev.push({ ts: a.ts, tipo: 'saldo', valor: +a.valor, titulo: 'Saldo atualizado', sub: 'Saldo informado: ' + brl(a.valor) + ' · ' + horaDeTs(a.ts) }); });
     pixRastreador(d).forEach(function (x) { ev.push({ ts: x.ts, tipo: 'pix', valor: -x.valor, titulo: x.desc, sub: 'Pix no Rastreador · gasto do dia ' + dataBR(x.dia) }); });
+    d.gastos.forEach(function (g) { if (g.pago && g.pagoTs) ev.push({ ts: g.pagoTs, tipo: 'pago', valor: -(+g.valor || 0), titulo: g.descricao, sub: 'Gasto pago · ' + colNome(g.coluna) + ' · ' + mesNome(g.mes) + ((+g.parcelas || 1) > 1 ? ' · parcela ' + g.parcelaAtual + '/' + g.parcelas : '') + ' · ' + horaDeTs(g.pagoTs), gId: g.id }); });
     rcTodos.forEach(function (it) { (it.recebimentos || []).forEach(function (r) { ev.push({ ts: r.ts || Date.parse((r.data || '2000-01-01') + 'T12:00:00'), real: r.ts || 0, tipo: 'rec', valor: +r.valor, titulo: 'Recebido de ' + it.quem, sub: (it.desc ? it.desc + ' · ' : '') + (it.parcelas > 1 ? 'parcela ' + it.parcela + '/' + it.parcelas + ' · ' : '') + 'em ' + dataBR(r.data), itId: it.id, rId: r.id }); }); });
     ev.sort(function (a, b) { return b.ts - a.ts; });
     var baseTs = sc ? sc.base.ts : Infinity, evMeses = [], evPor = {};
     ev.forEach(function (e) { var k = dataDeTs(e.ts).slice(0, 7); if (!evPor[k]) { evPor[k] = []; evMeses.push(k); } evPor[k].push(e); });
     var rcHist = evMeses.map(function (k) {
-      var its = evPor[k], ent = r2(its.filter(function (e) { return e.tipo === 'rec'; }).reduce(function (a, e) { return a + e.valor; }, 0)), sai = r2(its.filter(function (e) { return e.tipo === 'pix'; }).reduce(function (a, e) { return a - e.valor; }, 0));
+      var its = evPor[k], ent = r2(its.filter(function (e) { return e.tipo === 'rec'; }).reduce(function (a, e) { return a + e.valor; }, 0)), sai = r2(its.filter(function (e) { return e.tipo === 'pix' || e.tipo === 'pago'; }).reduce(function (a, e) { return a - e.valor; }, 0));
       return { titulo: mesNome(k), resumo: (ent ? '+ ' + brl(ent) : '') + (ent && sai ? ' · ' : '') + (sai ? '− ' + brl(sai) : ''),
         itens: its.map(function (e) {
           var conta = e.tipo === 'saldo' || (e.tipo === 'rec' ? e.real : e.ts) > baseTs;
           return { titulo: e.titulo, sub: e.sub + (e.tipo !== 'saldo' && !conta ? ' · antes da última atualização do saldo' : ''),
             valorTxt: e.tipo === 'saldo' ? brl(e.valor) : (e.valor >= 0 ? '+ ' : '− ') + brl(Math.abs(e.valor)),
             cor: e.tipo === 'saldo' ? '#1E2421' : e.valor >= 0 ? '#2E6349' : '#8C3B2E',
-            ehSaldo: e.tipo === 'saldo', ehPix: e.tipo === 'pix', ehRec: e.tipo === 'rec', icBg: e.tipo === 'saldo' ? '#ECEDE9' : e.tipo === 'pix' ? '#F1D9D2' : '#E8F1EA', icFg: e.tipo === 'saldo' ? '#3D4440' : e.tipo === 'pix' ? '#8C3B2E' : '#24533F',
-            podeDesfazer: e.tipo === 'rec', desfazerTxt: self.state.conf === 'rr:' + e.rId ? 'Confirmar' : 'Desfazer',
-            desfazer: e.tipo === 'rec' ? self.confirmar('rr:' + e.rId, function () { self.upd(function (x) { var it = (x.receber || []).find(function (y) { return y.id === e.itId; }); if (it) it.recebimentos = (it.recebimentos || []).filter(function (y) { return y.id !== e.rId; }); }); }) : null };
+            ehSaldo: e.tipo === 'saldo', ehPix: e.tipo === 'pix' || e.tipo === 'pago', ehRec: e.tipo === 'rec', icBg: e.tipo === 'saldo' ? '#ECEDE9' : e.tipo === 'rec' ? '#E8F1EA' : '#F1D9D2', icFg: e.tipo === 'saldo' ? '#3D4440' : e.tipo === 'rec' ? '#24533F' : '#8C3B2E',
+            podeDesfazer: e.tipo === 'rec' || e.tipo === 'pago', desfazerTxt: self.state.conf === (e.tipo === 'pago' ? 'pg:' + e.gId : 'rr:' + e.rId) ? 'Confirmar' : (e.tipo === 'pago' ? 'Desmarcar pago' : 'Desfazer'),
+            desfazer: e.tipo === 'pago' ? self.confirmar('pg:' + e.gId, function () { self.marcarPago([{ id: e.gId }], false); }) : e.tipo === 'rec' ? self.confirmar('rr:' + e.rId, function () { self.upd(function (x) { var it = (x.receber || []).find(function (y) { return y.id === e.itId; }); if (it) it.recebimentos = (it.recebimentos || []).filter(function (y) { return y.id !== e.rId; }); }); }) : null };
         }) };
     });
 
@@ -1476,10 +1478,10 @@ class Component extends DCLogic {
       cronLibera: brl(cronLibera),
       wSaldoTxt: brl(wSaldo), wSaldoMes: mesNome(mesAtual), wSaldoCor: wSaldo < 0 ? '#8C3B2E' : '#24533F', wSaldoBg: wSaldo < 0 ? '#F8ECE8' : '#E8F1EA',
       hcAtraso: atr.length > 0, hcAtrasoTxt: atr.length + (atr.length === 1 ? ' atrasado' : ' atrasados'), hcSemSaldo: !sc, hcSaldoCor: sc && sc.saldo < 0 ? '#8C3B2E' : '#1E2421',
-      hcSub: sc ? 'Atualizado em ' + dataBR(sc.base.data) + (sc.nPix ? ' · ' + sc.nPix + (sc.nPix === 1 ? ' Pix descontado' : ' Pix descontados') : '') : '',
+      hcSub: sc ? 'Atualizado em ' + dataBR(sc.base.data) + (sc.nSaidas ? ' · ' + sc.nSaidas + (sc.nSaidas === 1 ? ' saída descontada' : ' saídas descontadas') : '') : '',
       contaTem: !!sc, contaSaldo: sc ? brl(sc.saldo) : '', contaCor: sc && sc.saldo < 0 ? 'rgba(255,196,180,1)' : 'rgba(255,255,255,1)',
       contaSub: sc ? 'Atualizado em ' + dataBR(sc.base.data) + ' às ' + horaDeTs(sc.base.ts) : 'Informe quanto você tem em conta hoje',
-      contaPix: sc ? '− ' + brl(sc.pix) + (sc.nPix ? ' (' + sc.nPix + ')' : '') : '', contaRec: sc ? '+ ' + brl(sc.rec) : '', contaPrevisto: sc ? brl(r2(sc.saldo + rcTot)) : '',
+      contaPix: sc ? '− ' + brl(sc.saidas) + (sc.nSaidas ? ' (' + sc.nSaidas + ')' : '') : '', contaRec: sc ? '+ ' + brl(sc.rec) : '', contaPrevisto: sc ? brl(r2(sc.saldo + rcTot)) : '',
       mostrarSaldoForm: !sc || s.saldoEdit, saldoPergunta: sc ? 'Novo saldo em conta (R$)' : 'Quanto você tem em conta agora? (R$)',
       saldoTxt: s.saldoTxt, onSaldoTxt: this.setv('saldoTxt'), salvarSaldo: function () { self.salvarSaldo(); },
       abrirSaldo: function () { self.setState({ saldoEdit: true, saldoTxt: sc ? String(sc.saldo).replace('.', ',') : '' }); }, fecharSaldo: function () { self.setState({ saldoEdit: false, saldoTxt: '' }); },
