@@ -24,6 +24,43 @@ function aplicarTema(t) {
 }
 function isoDe(dt) { return dt.getFullYear() + '-' + pad(dt.getMonth() + 1) + '-' + pad(dt.getDate()); }
 function addDias(iso, n) { var p = iso.split('-').map(Number); return isoDe(new Date(p[0], p[1] - 1, p[2] + n)); }
+// ---------- A Receber / saldo em conta ----------
+// receitas de um mês = valores recebidos (aba A Receber) com data nesse mês
+function recebidoNoMes(d, mes) { var t = 0; (d.receber || []).forEach(function (it) { (it.recebimentos || []).forEach(function (r) { if (String(r.data || '').slice(0, 7) === mes) t += +r.valor || 0; }); }); return r2(t); }
+function previstoNoMes(d, mes) { return r2((d.receber || []).filter(function (it) { return String(it.data || '').slice(0, 7) === mes; }).reduce(function (a, it) { return a + rcRestante(it); }, 0)); }
+// as receitas lançadas antes na Visão geral passam para a aba A Receber, já como recebidas
+function migrarReceitas(d) {
+  if (d.rcV >= 1) return d;
+  d.receber = d.receber || [];
+  (d.receitas || []).forEach(function (r) {
+    var dt = r.data || ((r.mes || hoje().slice(0, 7)) + '-01');
+    d.receber.push({ id: 'rct_' + r.id, tipo: 'receber', quem: r.descricao || 'Receita', desc: 'Receita lançada na Visão geral', valor: +r.valor || 0, data: dt, obs: '', criadoEm: 0,
+      recebimentos: [{ id: 'rcr_' + r.id, valor: +r.valor || 0, data: dt, ts: 0 }] });
+  });
+  d.receitas = []; d.rcV = 1; return d;
+}
+window.migrarReceitas = migrarReceitas;
+function frVazioR() { return { editId: '', tipo: 'deve', quem: '', desc: '', valor: '', parcelas: '1', data: '', obs: '' }; }
+function rcRecebido(it) { return r2((it.recebimentos || []).reduce(function (a, r) { return a + (+r.valor || 0); }, 0)); }
+function rcRestante(it) { return r2(Math.max(0, (+it.valor || 0) - rcRecebido(it))); }
+// gastos em Pix lançados no Rastreador (só os que têm hora de criação)
+function pixRastreador(d) {
+  var out = [];
+  Object.keys(d.habDet || {}).forEach(function (iso) {
+    (d.habDet[iso] || []).forEach(function (e) { if (e.forma === 'Pix' && +e.valor > 0 && e.criadoEm) out.push({ ts: e.criadoEm, dia: iso, valor: +e.valor, desc: e.desc || 'Gasto em Pix' }); });
+  });
+  return out;
+}
+function saldoConta(d) {
+  var c = d.conta || {}, base = c.atualizacoes && c.atualizacoes.length ? c.atualizacoes[c.atualizacoes.length - 1] : null;
+  if (!base) return null;
+  var pix = pixRastreador(d).filter(function (x) { return x.ts > base.ts; });
+  var rec = []; (d.receber || []).forEach(function (it) { (it.recebimentos || []).forEach(function (r) { if (r.ts > base.ts) rec.push(r); }); });
+  var tp = r2(pix.reduce(function (a, x) { return a + x.valor; }, 0)), tr = r2(rec.reduce(function (a, x) { return a + (+x.valor || 0); }, 0));
+  return { base: base, saldo: r2(+base.valor - tp + tr), pix: tp, nPix: pix.length, rec: tr, nRec: rec.length };
+}
+function dataDeTs(ts) { var d = new Date(ts); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+function horaDeTs(ts) { var d = new Date(ts); return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
 function cxNova(o) { return Object.assign({ id: uid(), nome: '', objetivo: 0, prazo: '', etapas: [], movs: [] }, o); }
 function cxGuardado(c) { return r2((c.movs || []).reduce(function (a, m) { return a + (+m.valor || 0); }, 0)); }
 function cxReserva(d) { return (d.caixinhas || []).find(function (c) { return c.fixo === 'reserva'; }); }
@@ -250,8 +287,8 @@ function migrarParcelas(d) {
 }
 window.migrarAcabados = migrarAcabados;
 function carregar() {
-  try { var s = window.localStorage.getItem(KEY); if (s) { var d = JSON.parse(s); if (d && d.gastos) { var antes = d.catV, ai = d.invImport, af = d.fatImport; migrarCategorias(d); var apv = d.parcV; migrarParcelas(d); if (apv !== d.parcV) salvarLS(d); importarListas(d); importarFaturas(d); var aa = d.acabV, ac = d.cxV; migrarAcabados(d); migrarCaixinha(d); if (antes !== d.catV || ai !== d.invImport || af !== d.fatImport || aa !== d.acabV || ac !== d.cxV) salvarLS(d); return { d: d, salvo: true }; } } } catch (e) {}
-  var n = seed(); n.gastos.forEach(function (g) { g.categoria = categorizar(g); }); migrarCaixinha(n); return { d: n, salvo: null };
+  try { var s = window.localStorage.getItem(KEY); if (s) { var d = JSON.parse(s); if (d && d.gastos) { var antes = d.catV, ai = d.invImport, af = d.fatImport; migrarCategorias(d); var apv = d.parcV; migrarParcelas(d); if (apv !== d.parcV) salvarLS(d); importarListas(d); importarFaturas(d); var aa = d.acabV, ac = d.cxV, ar = d.rcV; migrarAcabados(d); migrarCaixinha(d); migrarReceitas(d); if (antes !== d.catV || ai !== d.invImport || af !== d.fatImport || aa !== d.acabV || ac !== d.cxV || ar !== d.rcV) salvarLS(d); return { d: d, salvo: true }; } } } catch (e) {}
+  var n = seed(); n.gastos.forEach(function (g) { g.categoria = categorizar(g); }); migrarCaixinha(n); migrarReceitas(n); return { d: n, salvo: null };
 }
 function salvarLS(d) { try { window.localStorage.setItem(KEY, JSON.stringify(d)); return true; } catch (e) { return false; } }
 function ultimoMes(d) { var ms = d.gastos.filter(function (g) { return !g.previsto; }).map(function (g) { return g.mes; }).filter(Boolean).sort(); return ms.length ? ms[ms.length - 1] : hoje().slice(0, 7); }
@@ -352,7 +389,7 @@ class Component extends DCLogic {
       showFi: false, fi: fiVazio(), iBusca: '', iCat: 'Todas', iMarca: 'Todas', iStatus: 'Todos', iTipo: 'Todos', iVal: 'todos',
       notif: '', tick: 0, showBackup: false, importTxt: '', importMsg: '', backupMsg: '',
       menu: telaEstreita() ? 'fechado' : lerPref('fin-menu', 'aberto'), tema: temaInicial(),
-      colAbertas: {}, invAbertas: {}, tiposAbertos: {}, acAbertos: {}, acabando: '', acabarSemData: false, metaAbertas: {}, histAbertos: {}, cxAbertas: {}, cxHist: {}, cxValor: {}, cxEtapa: {}, showFc: false, fc: { editId: '', nome: '', objetivo: '', prazo: '', inicial: '' }, acabarData: '', showFa: false, fa: { nome: '', marca: '', validade: '', data: '' }, hDesc: '', hForma: 'Pix', cred: null, credFila: [], ia: iaVazio()
+      colAbertas: {}, invAbertas: {}, tiposAbertos: {}, acAbertos: {}, acabando: '', acabarSemData: false, metaAbertas: {}, histAbertos: {}, showFr: false, frR: frVazioR(), rcRecebendo: '', rcValor: '', rcData: '', saldoEdit: false, saldoTxt: '', rcHistAberto: false, rcHistMeses: {}, cxAbertas: {}, cxHist: {}, cxValor: {}, cxEtapa: {}, showFc: false, fc: { editId: '', nome: '', objetivo: '', prazo: '', inicial: '' }, acabarData: '', showFa: false, fa: { nome: '', marca: '', validade: '', data: '' }, hDesc: '', hForma: 'Pix', cred: null, credFila: [], ia: iaVazio()
     };
   })();
 
@@ -649,6 +686,36 @@ class Component extends DCLogic {
     this.upd(function (d) { var c = (d.caixinhas || []).find(function (x) { return x.id === id; }); if (c) { c.etapas = c.etapas || []; c.etapas.push({ id: uid(), nome: String(e.nome).trim(), valor: v }); } });
     var o = Object.assign({}, this.state.cxEtapa); o[id] = { nome: '', valor: '' }; this.setState({ cxEtapa: o });
   }
+  salvarFr() {
+    var f = this.state.frR, v = r2(num(f.valor));
+    if (!String(f.quem).trim()) { this.setState({ erro: 'Informe quem vai pagar.' }); return; }
+    if (!(v > 0)) { this.setState({ erro: 'Informe o valor.' }); return; }
+    var it = { tipo: f.tipo === 'receber' ? 'receber' : 'deve', quem: String(f.quem).trim(), desc: String(f.desc || '').trim(), valor: v, data: f.data || '', obs: String(f.obs || '').trim() };
+    var np = f.editId ? 1 : Math.max(1, Math.min(120, parseInt(f.parcelas, 10) || 1));
+    this.upd(function (d) {
+      d.receber = d.receber || [];
+      if (f.editId) { var x = d.receber.find(function (y) { return y.id === f.editId; }); if (x) Object.assign(x, it); return; }
+      if (np === 1) { d.receber.push(Object.assign({ id: uid(), recebimentos: [], criadoEm: Date.now() }, it)); return; }
+      var grupo = uid(), cada = r2(v / np), soma = 0;
+      for (var i = 0; i < np; i++) {
+        var vi = i === np - 1 ? r2(v - soma) : cada; soma = r2(soma + vi);
+        d.receber.push(Object.assign({ id: uid(), recebimentos: [], criadoEm: Date.now() }, it, { valor: vi, data: it.data ? addMesData2(it.data, i) : '', grupo: grupo, parcela: i + 1, parcelas: np, total: v }));
+      }
+    });
+    this.setState({ showFr: false, frR: frVazioR(), erro: '' });
+  }
+  confirmarRecebimento(id) {
+    var v = r2(num(this.state.rcValor)), dt = this.state.rcData || hoje();
+    if (!(v > 0)) return;
+    this.upd(function (d) { var x = (d.receber || []).find(function (y) { return y.id === id; }); if (x) { x.recebimentos = x.recebimentos || []; x.recebimentos.push({ id: uid(), valor: v, data: dt, ts: Date.now() }); } });
+    this.setState({ rcRecebendo: '', rcValor: '', rcData: '' });
+  }
+  salvarSaldo() {
+    var t = String(this.state.saldoTxt || '').trim(); if (t === '') return;
+    var v = r2(num(t));
+    this.upd(function (d) { d.conta = d.conta || {}; d.conta.atualizacoes = d.conta.atualizacoes || []; d.conta.atualizacoes.push({ id: uid(), valor: v, ts: Date.now(), data: hoje() }); });
+    this.setState({ saldoEdit: false, saldoTxt: '' });
+  }
   semGastoDia(iso) {
     this.upd(function (x) { x.habDet = x.habDet || {}; x.habDet[iso] = [{ id: uid(), valor: 0, desc: 'Nenhum gasto neste dia', forma: '', zero: true }]; x.habitos[iso] = 0; });
     this.setState({ hValor: '', hDesc: '' });
@@ -658,7 +725,7 @@ class Component extends DCLogic {
     this.upd(function (x) {
       x.habDet = x.habDet || {};
       var l = self.detDia(x, iso).map(function (e) { return e.id === 'antigo' ? Object.assign({}, e, { id: uid() }) : e; }).filter(function (e) { return !e.zero; });
-      novos.forEach(function (n) { l.push({ id: uid(), valor: r2(n.valor), desc: String(n.desc || '').trim(), forma: n.forma || '' }); });
+      var agora = Date.now(); novos.forEach(function (n) { l.push({ id: uid(), valor: r2(n.valor), desc: String(n.desc || '').trim(), forma: n.forma || '', criadoEm: agora }); });
       x.habDet[iso] = l; x.habitos[iso] = r2(l.reduce(function (a, e) { return a + (+e.valor || 0); }, 0));
     });
     var cred = novos.filter(function (n) { return n.forma === 'Crédito'; }).map(function (n) {
@@ -860,7 +927,7 @@ class Component extends DCLogic {
   renderVals() {
     var self = this, s = this.state, d = s.d, mes = s.mes, H = hoje();
     var meta = +d.settings.metaDiaria || 50;
-    var tabs = ['home', 'gastos', 'metas', 'caixinha', 'habitos', 'wishlist', 'inventario', 'acabados'];
+    var tabs = ['home', 'gastos', 'metas', 'caixinha', 'receber', 'habitos', 'wishlist', 'inventario', 'acabados'];
     var nb = {}, nf = {}, go = {};
     tabs.forEach(function (t) { nb[t] = s.tab === t ? '#1F4D3A' : 'transparent'; nf[t] = s.tab === t ? '#FFFFFE' : '#3D4440'; go[t] = self.irTab(t); });
 
@@ -869,8 +936,8 @@ class Component extends DCLogic {
     var doMes = gastosDoMes(d, mes, virt);
     var totCol = COLS.map(function (c) { return r2(doMes.filter(function (g) { return g.coluna === c.id; }).reduce(function (a, g) { return a + (+g.valor || 0); }, 0)); });
     var total = r2(totCol.reduce(function (a, b) { return a + b; }, 0));
-    var receitasMes = d.receitas.filter(function (r) { return r.mes === mes; });
-    var receita = r2(receitasMes.reduce(function (a, r) { return a + (+r.valor || 0); }, 0));
+    var receitasMes = [];
+    var receita = recebidoNoMes(d, mes), previstoMes = previstoNoMes(d, mes);
     var saldo = r2(receita - total);
 
     var q = String(s.busca).trim().toLowerCase();
@@ -1153,7 +1220,7 @@ class Component extends DCLogic {
     // ----- wishlist -----
     var res = cxReserva(d), resOk = reservaOk(d), resG = res ? cxGuardado(res) : 0, resOb = res ? +res.objetivo || 0 : 0;
     var mesAtual = H.slice(0, 7);
-    var wSaldo = r2(d.receitas.filter(function (r) { return r.mes === mesAtual; }).reduce(function (a, r) { return a + (+r.valor || 0); }, 0) - totalMes(d, mesAtual, virt));
+    var wSaldo = r2(recebidoNoMes(d, mesAtual) - totalMes(d, mesAtual, virt));
     var wl = d.wishlist;
     var desejados = wl.filter(function (w) { return w.status !== 'Adquirido'; });
     var wTotal = r2(desejados.reduce(function (a, w) { return a + (+w.valor || 0); }, 0));
@@ -1257,6 +1324,49 @@ class Component extends DCLogic {
         }) };
     }).filter(function (x) { return x.mostrar; });
     var cnt = function (k) { return somaUn(inv.filter(function (x) { return x.vi.k === k; }), function (x) { return x.pr; }); };
+
+    // ----- a receber -----
+    var sc = saldoConta(d), rcTodos = d.receber || [];
+    var pend = rcTodos.filter(function (it) { return rcRestante(it) > 0; }).sort(function (a, b) { return String(a.data || '9999').localeCompare(String(b.data || '9999')); });
+    var rcTot = r2(pend.reduce(function (a, it) { return a + rcRestante(it); }, 0));
+    var atr = pend.filter(function (it) { var dd = diasAte(it.data); return dd !== null && dd < 0; });
+    var rcItens = pend.map(function (it) {
+      var dd = diasAte(it.data), rest = rcRestante(it), rec = rcRecebido(it), key = 'rc:' + it.id, deve = it.tipo !== 'receber';
+      var st = dd === null ? ['Sem data', '#ECEDE9', '#3D4440'] : dd < 0 ? ['Atrasado há ' + (-dd) + (dd === -1 ? ' dia' : ' dias'), '#F1D9D2', '#8C3B2E'] : dd === 0 ? ['Hoje', '#F3E7C6', '#6E5418'] : dd <= 7 ? ['Em ' + dd + (dd === 1 ? ' dia' : ' dias'), '#F3E7C6', '#6E5418'] : ['Em ' + dd + ' dias', '#E8F1EA', '#24533F'];
+      var det = []; if (it.desc) det.push(it.desc); if (it.data) det.push((deve ? 'cobrar em ' : 'receber em ') + dataBR(it.data)); if (it.parcelas > 1) det.push('total ' + brl(it.total || 0) + ' em ' + it.parcelas + 'x'); if (it.obs) det.push(it.obs);
+      return { quem: it.quem, tipoTxt: deve ? 'Me deve' : 'A receber', tipoBg: deve ? '#EFE6D6' : '#E8F1EA', tipoFg: deve ? '#6B5432' : '#24533F',
+        temParc: it.parcelas > 1, parcTxt: 'Parcela ' + it.parcela + '/' + it.parcelas, temGrupo: !!it.grupo,
+        delGrupo: self.confirmar('rcg:' + it.grupo, function () { self.upd(function (x) { x.receber = (x.receber || []).filter(function (y) { return y.grupo !== it.grupo || (y.recebimentos || []).length > 0; }); }); }),
+        delGrupoTxt: self.state.conf === 'rcg:' + it.grupo ? 'Confirmar: excluir parcelas pendentes' : 'Excluir todas',
+        stTxt: st[0], stBg: st[1], stFg: st[2], detalhe: det.join(' · ') || '—', restanteTxt: brl(rest),
+        parcial: rec > 0, parcialTxt: 'recebido ' + brl(rec) + ' de ' + brl(it.valor), w: pct(rec, it.valor) + '%',
+        recebendo: s.rcRecebendo === it.id, recebDica: sc ? 'O valor recebido soma no saldo em conta.' : 'Informe o saldo em conta no topo para os recebimentos somarem nele.',
+        receber: function () { self.setState({ rcRecebendo: it.id, rcValor: String(rest).replace('.', ','), rcData: H }); },
+        confirmar: function () { self.confirmarRecebimento(it.id); },
+        edit: function () { self.setState({ showFr: true, erro: '', frR: { editId: it.id, tipo: it.tipo || 'deve', quem: it.quem, desc: it.desc || '', valor: String(it.valor).replace('.', ','), data: it.data || '', obs: it.obs || '' } }); try { window.scrollTo(0, 0); } catch (e) {} },
+        del: self.confirmar(key, function () { self.upd(function (x) { x.receber = (x.receber || []).filter(function (y) { return y.id !== it.id; }); }); }), delTxt: self.delTxt(key) };
+    });
+    // histórico: atualizações de saldo, Pix do Rastreador e recebimentos
+    var ev = [];
+    ((d.conta || {}).atualizacoes || []).forEach(function (a) { ev.push({ ts: a.ts, tipo: 'saldo', valor: +a.valor, titulo: 'Saldo atualizado', sub: 'Saldo informado: ' + brl(a.valor) + ' · ' + horaDeTs(a.ts) }); });
+    pixRastreador(d).forEach(function (x) { ev.push({ ts: x.ts, tipo: 'pix', valor: -x.valor, titulo: x.desc, sub: 'Pix no Rastreador · gasto do dia ' + dataBR(x.dia) }); });
+    rcTodos.forEach(function (it) { (it.recebimentos || []).forEach(function (r) { ev.push({ ts: r.ts || Date.parse((r.data || '2000-01-01') + 'T12:00:00'), real: r.ts || 0, tipo: 'rec', valor: +r.valor, titulo: 'Recebido de ' + it.quem, sub: (it.desc ? it.desc + ' · ' : '') + (it.parcelas > 1 ? 'parcela ' + it.parcela + '/' + it.parcelas + ' · ' : '') + 'em ' + dataBR(r.data), itId: it.id, rId: r.id }); }); });
+    ev.sort(function (a, b) { return b.ts - a.ts; });
+    var baseTs = sc ? sc.base.ts : Infinity, evMeses = [], evPor = {};
+    ev.forEach(function (e) { var k = dataDeTs(e.ts).slice(0, 7); if (!evPor[k]) { evPor[k] = []; evMeses.push(k); } evPor[k].push(e); });
+    var rcHist = evMeses.map(function (k) {
+      var its = evPor[k], ent = r2(its.filter(function (e) { return e.tipo === 'rec'; }).reduce(function (a, e) { return a + e.valor; }, 0)), sai = r2(its.filter(function (e) { return e.tipo === 'pix'; }).reduce(function (a, e) { return a - e.valor; }, 0));
+      return { titulo: mesNome(k), resumo: (ent ? '+ ' + brl(ent) : '') + (ent && sai ? ' · ' : '') + (sai ? '− ' + brl(sai) : ''),
+        itens: its.map(function (e) {
+          var conta = e.tipo === 'saldo' || (e.tipo === 'rec' ? e.real : e.ts) > baseTs;
+          return { titulo: e.titulo, sub: e.sub + (e.tipo !== 'saldo' && !conta ? ' · antes da última atualização do saldo' : ''),
+            valorTxt: e.tipo === 'saldo' ? brl(e.valor) : (e.valor >= 0 ? '+ ' : '− ') + brl(Math.abs(e.valor)),
+            cor: e.tipo === 'saldo' ? '#1E2421' : e.valor >= 0 ? '#2E6349' : '#8C3B2E',
+            ehSaldo: e.tipo === 'saldo', ehPix: e.tipo === 'pix', ehRec: e.tipo === 'rec', icBg: e.tipo === 'saldo' ? '#ECEDE9' : e.tipo === 'pix' ? '#F1D9D2' : '#E8F1EA', icFg: e.tipo === 'saldo' ? '#3D4440' : e.tipo === 'pix' ? '#8C3B2E' : '#24533F',
+            podeDesfazer: e.tipo === 'rec', desfazerTxt: self.state.conf === 'rr:' + e.rId ? 'Confirmar' : 'Desfazer',
+            desfazer: e.tipo === 'rec' ? self.confirmar('rr:' + e.rId, function () { self.upd(function (x) { var it = (x.receber || []).find(function (y) { return y.id === e.itId; }); if (it) it.recebimentos = (it.recebimentos || []).filter(function (y) { return y.id !== e.rId; }); }); }) : null };
+        }) };
+    });
 
     // ----- caixinha -----
     var res = cxReserva(d), resOk = reservaOk(d);
@@ -1365,6 +1475,30 @@ class Component extends DCLogic {
       onMetaMensal: function (e) { var t = String(e.target.value).trim(), v = num(t); self.upd(function (x) { if (!t || !(v > 0)) delete x.settings.metaMensal; else x.settings.metaMensal = r2(v); }); },
       cronLibera: brl(cronLibera),
       wSaldoTxt: brl(wSaldo), wSaldoMes: mesNome(mesAtual), wSaldoCor: wSaldo < 0 ? '#8C3B2E' : '#24533F', wSaldoBg: wSaldo < 0 ? '#F8ECE8' : '#E8F1EA',
+      hcAtraso: atr.length > 0, hcAtrasoTxt: atr.length + (atr.length === 1 ? ' atrasado' : ' atrasados'), hcSemSaldo: !sc, hcSaldoCor: sc && sc.saldo < 0 ? '#8C3B2E' : '#1E2421',
+      hcSub: sc ? 'Atualizado em ' + dataBR(sc.base.data) + (sc.nPix ? ' · ' + sc.nPix + (sc.nPix === 1 ? ' Pix descontado' : ' Pix descontados') : '') : '',
+      contaTem: !!sc, contaSaldo: sc ? brl(sc.saldo) : '', contaCor: sc && sc.saldo < 0 ? 'rgba(255,196,180,1)' : 'rgba(255,255,255,1)',
+      contaSub: sc ? 'Atualizado em ' + dataBR(sc.base.data) + ' às ' + horaDeTs(sc.base.ts) : 'Informe quanto você tem em conta hoje',
+      contaPix: sc ? '− ' + brl(sc.pix) + (sc.nPix ? ' (' + sc.nPix + ')' : '') : '', contaRec: sc ? '+ ' + brl(sc.rec) : '', contaPrevisto: sc ? brl(r2(sc.saldo + rcTot)) : '',
+      mostrarSaldoForm: !sc || s.saldoEdit, saldoPergunta: sc ? 'Novo saldo em conta (R$)' : 'Quanto você tem em conta agora? (R$)',
+      saldoTxt: s.saldoTxt, onSaldoTxt: this.setv('saldoTxt'), salvarSaldo: function () { self.salvarSaldo(); },
+      abrirSaldo: function () { self.setState({ saldoEdit: true, saldoTxt: sc ? String(sc.saldo).replace('.', ',') : '' }); }, fecharSaldo: function () { self.setState({ saldoEdit: false, saldoTxt: '' }); },
+      rcTotal: brl(rcTot), rcQtdTxt: pend.length + (pend.length === 1 ? ' pendente' : ' pendentes'),
+      rcAtrTxt: String(atr.length), rcAtrSub: atr.length ? brl(r2(atr.reduce(function (a, it) { return a + rcRestante(it); }, 0))) + ' em atraso' : 'nenhum atraso',
+      rcAtrBg: atr.length ? '#F8ECE8' : '#FFFFFF', rcAtrCor: atr.length ? '#8C3B2E' : '#1E2421',
+      rcProxTxt: (function () { var f = pend.filter(function (it) { var dd = diasAte(it.data); return dd !== null && dd >= 0; })[0]; return f ? dataBR(f.data) : '—'; })(),
+      rcProxSub: (function () { var f = pend.filter(function (it) { var dd = diasAte(it.data); return dd !== null && dd >= 0; })[0]; return f ? f.quem + ' · ' + brl(rcRestante(f)) : 'sem datas futuras'; })(),
+      rcItens: rcItens, rcVazio: !rcItens.length, rcPendTxt: pend.length ? brl(rcTot) + ' no total' : '',
+      showFr: s.showFr, frR: s.frR, frROn: this.binder('frR'), salvarFr: function () { self.salvarFr(); },
+      abrirFr: function () { self.setState({ showFr: true, erro: '', frR: frVazioR() }); }, fecharFr: function () { self.setState({ showFr: false, erro: '' }); },
+      frTitulo: s.frR.editId ? 'Editar' : 'Novo a receber', frNovo: !s.frR.editId,
+      frValorLb: (parseInt(s.frR.parcelas, 10) || 1) > 1 && !s.frR.editId ? 'Valor total (R$)' : 'Valor (R$)',
+      frParcTxt: (function () { var n = parseInt(s.frR.parcelas, 10) || 1, v = num(s.frR.valor); if (s.frR.editId || n <= 1) return ''; return n + ' parcelas de ' + (v > 0 ? brl(r2(v / n)) : 'R$ —') + (s.frR.data ? ', uma por mês a partir de ' + dataBR(s.frR.data) : ', sem data definida'); })(), frQuemLb: s.frR.tipo === 'receber' ? 'De quem' : 'Quem deve',
+      frQuemPh: s.frR.tipo === 'receber' ? 'Ex.: empresa, cliente, reembolso' : 'Ex.: Ana', frDescPh: s.frR.tipo === 'receber' ? 'Ex.: salário, reembolso, freela' : 'Ex.: empréstimo, metade do jantar',
+      frDataLb: s.frR.tipo === 'receber' ? 'Data prevista' : 'Data de cobrança',
+      rcValor: s.rcValor, onRcValor: this.setv('rcValor'), rcData: s.rcData, onRcData: this.setv('rcData'), cancelarReceb: function () { self.setState({ rcRecebendo: '' }); },
+      rcHist: rcHist, rcHistVazio: !rcHist.length, rcHistAberto: s.rcHistAberto, rcHistAria: s.rcHistAberto ? 'true' : 'false', rcHistRot: s.rcHistAberto ? '90deg' : '0deg',
+      toggleRcHist: function () { self.setState({ rcHistAberto: !self.state.rcHistAberto }); }, rcHistResumo: ev.length + (ev.length === 1 ? ' registro' : ' registros'),
       cxs: cxs, cxTotal: brl(cxTot), cxQtdTxt: cxs.length + (cxs.length === 1 ? ' projeto' : ' projetos'),
       cxResPct: resOb > 0 ? pctTxt(pct(resG, resOb)) : '—', cxResSub: resOb > 0 ? brl(resG) + ' de ' + brl(resOb) : 'Defina o objetivo da reserva',
       cxResBg: resOk ? '#E8F1EA' : '#F7F2E9', cxResCor: resOk ? '#2E6349' : '#6E5418',
@@ -1407,7 +1541,7 @@ class Component extends DCLogic {
       }),
       iaSalvar: function () { self.iaSalvar(); }, iaSalvarTxt: { acab: 'Salvar em Acabados', inv: 'Salvar no inventário', wish: 'Salvar na wishlist', rast: 'Registrar no dia' }[s.ia.modo] || 'Lançar gastos', iaDescartar: function () { self.iaSet({ itens: [], erro: '' }); },
       iaFechar: function () { self.iaFechar(); }, iaAbrirGastos: function () { self.iaAbrir('gastos'); }, iaAbrirInv: function () { self.iaAbrir('inv'); },
-      tabHome: s.tab === 'home', tabGastos: s.tab === 'gastos', tabMetas: s.tab === 'metas', tabHab: s.tab === 'habitos', tabWish: s.tab === 'wishlist', tabInv: s.tab === 'inventario', tabAcab: s.tab === 'acabados', tabCx: s.tab === 'caixinha',
+      tabHome: s.tab === 'home', tabGastos: s.tab === 'gastos', tabMetas: s.tab === 'metas', tabHab: s.tab === 'habitos', tabWish: s.tab === 'wishlist', tabInv: s.tab === 'inventario', tabAcab: s.tab === 'acabados', tabCx: s.tab === 'caixinha', tabRc: s.tab === 'receber',
       showBackup: s.showBackup, backupTxt: s.showBackup ? JSON.stringify(d) : '',
       abrirBackup: function () { self.setState({ showBackup: true, importMsg: '', backupMsg: '' }); },
       fecharBackup: function () { self.setState({ showBackup: false, importTxt: '', importMsg: '' }); },
@@ -1423,7 +1557,7 @@ class Component extends DCLogic {
         var nd; try { nd = JSON.parse(String(self.state.importTxt || '').trim()); if (nd && nd.d && nd.d.gastos) nd = nd.d; } catch (x) { nd = null; }
         if (!nd || !Array.isArray(nd.gastos) || !Array.isArray(nd.inventario || [])) { self.setState({ importMsg: 'O texto colado não é um backup válido desta dashboard.', conf: '' }); return; }
         if (self.state.conf !== 'importar') { self.setState({ conf: 'importar', importMsg: 'Isso substitui todos os dados atuais. Toque de novo para confirmar.' }); return; }
-        try { migrarCategorias(nd); migrarParcelas(nd); importarListas(nd); importarFaturas(nd); migrarAcabados(nd); migrarCaixinha(nd); } catch (x) {}
+        try { migrarCategorias(nd); migrarParcelas(nd); importarListas(nd); importarFaturas(nd); migrarAcabados(nd); migrarCaixinha(nd); migrarReceitas(nd); } catch (x) {}
         self.upd(function (x) { Object.keys(x).forEach(function (k) { delete x[k]; }); Object.assign(x, nd); });
         self.setState({ conf: '', importTxt: '', importMsg: 'Dados importados com sucesso.', mes: ultimoMes(nd) });
       },
@@ -1436,7 +1570,8 @@ class Component extends DCLogic {
       kTendTxt: ant > 0 ? (total <= ant ? '↓ ' : '↑ ') + pctTxt(Math.abs(total - ant) / ant * 100) + ' gastos vs ' + mesCurto(addMes(mes, -1)) : 'Sem mês anterior para comparar',
       kSaldoHeroCor: saldo < 0 ? 'rgba(255,196,180,1)' : 'rgba(255,255,255,1)',
       novoGastoHome: function () { self.setState({ tab: 'gastos', showFg: true, fg: fgVazio(), erro: '', colAbertas: {} }); try { window.scrollTo(0, 0); } catch (e) {} },
-      bc: { home: s.tab === 'home' ? 'ativo' : '', gastos: s.tab === 'gastos' ? 'ativo' : '', habitos: s.tab === 'habitos' ? 'ativo' : '', mais: ['metas', 'caixinha', 'wishlist', 'inventario', 'acabados'].indexOf(s.tab) >= 0 ? 'ativo' : '' },
+      bc: { home: s.tab === 'home' ? 'ativo' : '', gastos: s.tab === 'gastos' ? 'ativo' : '', habitos: s.tab === 'habitos' ? 'ativo' : '', mais: ['metas', 'caixinha', 'receber', 'wishlist', 'inventario', 'acabados'].indexOf(s.tab) >= 0 ? 'ativo' : '' },
+      kTemPrevisto: previstoMes > 0, kPrevisto: brl(previstoMes),
       kReceita: brl(receita), kGastos: brl(total), kSaldo: brl(saldo), kSaldoCor: saldo < 0 ? '#8C3B2E' : '#24533F', kSaldoBg: saldo < 0 ? '#F8ECE8' : '#E8F1EA',
       kMedia: kMedia, kMediaSub: kMediaSub, kMeta: brl(meta), kMetasPct: pctTxt(metasPct), kMetasW: metasPct + '%',
       fr: s.fr, frOn: this.binder('fr'), salvarReceita: function () { self.salvarReceita(); },
